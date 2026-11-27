@@ -102,6 +102,23 @@ if (provider === 'ollama') {
 } else if (!process.env[keyMap[provider] || 'OPENAI_API_KEY']) {
   console.warn(`[warning] LLM_PROVIDER is "${provider}" but ${keyMap[provider] || 'OPENAI_API_KEY'} is not set. AI assistant will not work until this is configured.`);
 }
+// ── Ollama reachability check (non-blocking) ─────────────────────────────────
+// Warns immediately at startup when LLM_PROVIDER=ollama but the local server
+// is not running, so the problem is visible in logs before the first query.
+if ((process.env.LLM_PROVIDER || '').toLowerCase() === 'ollama') {
+  const ollamaBase = (process.env.OLLAMA_BASE_URL || 'http://localhost:11434/v1').replace(/\/$/, '');
+  fetch(`${ollamaBase}/models`, { signal: AbortSignal.timeout(3000) })
+    .then((res) => {
+      if (res.ok) console.log(`[ollama] Reachable at ${ollamaBase}`);
+      else console.warn(`[ollama] Responded with HTTP ${res.status} — AI assistant may not work.`);
+    })
+    .catch(() => {
+      console.warn(`[ollama] ⚠  Not reachable at ${ollamaBase}.`);
+      console.warn('[ollama]    Run: ollama serve   (and: ollama pull llama3.2 if not yet downloaded)');
+      console.warn('[ollama]    Or switch LLM_PROVIDER=groq and set GROQ_API_KEY in .env for cloud inference.');
+    });
+}
+
 mongoose.connect(process.env.MONGODB_URI)
   .then(async () => {
     // ── Index migration ──────────────────────────────────────────────────────

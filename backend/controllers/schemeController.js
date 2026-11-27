@@ -399,10 +399,14 @@ function getMissingSchemeFields(business) {
 
 // ── latestContext — kept unchanged for ragController ─────────────────────────
 
-async function latestContext(businessId) {
-  const record = await SustainabilityRecord.findOne({ businessId })
-    .sort({ reportingYear: -1, reportingMonth: -1 })
-    .lean();
+async function latestContext(businessId, recordId) {
+  // If a specific recordId is requested, look it up directly (business-scoped).
+  // Otherwise fall back to the most recent record by reporting period.
+  const record = recordId
+    ? await SustainabilityRecord.findOne({ _id: recordId, businessId }).lean()
+    : await SustainabilityRecord.findOne({ businessId })
+        .sort({ reportingYear: -1, reportingMonth: -1 })
+        .lean();
   if (!record) return null;
   const assessment = await SustainabilityAssessment.findOne({
     businessId,

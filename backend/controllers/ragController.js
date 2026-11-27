@@ -136,4 +136,8 @@ async function searchKnowledge(req, res, next) {
   } catch (error) { return next(error); }
 }
 
-module.exports = { ingestDocument, queryKnowledge, listInteractions, searchKnowledge, validateMetadata };
+module.exports = { ingestDocument, queryKnowledge, listInteractions, searchKnowledge, validateMetadata, normalizeErrorPayload };
+
+function normalizeErrorPayload({ status, code, message }) {
+  return { success: false, error: { code, message } };
+}

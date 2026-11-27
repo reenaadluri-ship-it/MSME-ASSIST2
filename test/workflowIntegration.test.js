@@ -10,6 +10,10 @@ const McdmAssessment = require('../backend/models/McdmAssessment');
 const RecommendationResult = require('../backend/models/RecommendationResult');
 const { calculateAssessment } = require('../backend/engines/sustainabilityEngine');
 
+// Use a valid 24-hex ObjectId string throughout — SustainabilityAssessment.businessId
+// is typed ObjectId, and runValidators:true in the upsert will CastError on 'business-a'.
+const BUSINESS_ID = '64d4e8f0f7d0d01234567890';
+
 function response() {
   return {
     statusCode: 200,
@@ -21,7 +25,7 @@ function response() {
 
 test('workflow endpoint requires an authenticated-owned sustainability record id', async () => {
   const res = response();
-  await runAssessment({ businessId: 'business-a', body: {} }, res, (error) => { throw error; });
+  await runAssessment({ businessId: BUSINESS_ID, body: {} }, res, (error) => { throw error; });
   assert.equal(res.statusCode, 400);
   assert.equal(res.body.error.code, 'SUSTAINABILITY_RECORD_REQUIRED');
 });
@@ -29,7 +33,7 @@ test('workflow endpoint requires an authenticated-owned sustainability record id
 test('workflow rejects a record owned by another business', async () => {
   const originalBusinessFindById = Business.findById;
   const originalRecordFindOne = SustainabilityRecord.findOne;
-  Business.findById = () => ({ lean: async () => ({ _id: 'business-a' }) });
+  Business.findById = () => ({ lean: async () => ({ _id: BUSINESS_ID }) });
   let recordFilter;
   SustainabilityRecord.findOne = (filter) => {
     recordFilter = filter;
@@ -37,10 +41,10 @@ test('workflow rejects a record owned by another business', async () => {
   };
   try {
     await assert.rejects(
-      () => runAssessmentWorkflow({ businessId: 'business-a', sustainabilityRecordId: 'record-b' }),
+      () => runAssessmentWorkflow({ businessId: BUSINESS_ID, sustainabilityRecordId: 'record-b' }),
       (error) => error.code === 'SUSTAINABILITY_RECORD_NOT_FOUND' && error.status === 404
     );
-    assert.deepEqual(recordFilter, { _id: 'record-b', businessId: 'business-a' });
+    assert.deepEqual(recordFilter, { _id: 'record-b', businessId: BUSINESS_ID });
   } finally {
     Business.findById = originalBusinessFindById;
     SustainabilityRecord.findOne = originalRecordFindOne;
@@ -50,7 +54,7 @@ test('workflow rejects a record owned by another business', async () => {
 test('workflow returns structured missing-data errors without fabrication', async () => {
   const originalBusinessFindById = Business.findById;
   const originalRecordFindOne = SustainabilityRecord.findOne;
-  Business.findById = () => ({ lean: async () => ({ _id: 'business-a' }) });
+  Business.findById = () => ({ lean: async () => ({ _id: BUSINESS_ID }) });
   const record = {
     _id: '64d4e8f0f7d0d01234567890',
     reportingMonth: 9,
@@ -63,7 +67,7 @@ test('workflow returns structured missing-data errors without fabrication', asyn
   SustainabilityRecord.findOne = () => Promise.resolve(record);
   try {
     await assert.rejects(
-      () => runAssessmentWorkflow({ businessId: 'business-a', sustainabilityRecordId: record._id }),
+      () => runAssessmentWorkflow({ businessId: BUSINESS_ID, sustainabilityRecordId: record._id }),
       (error) => error.code === 'SUSTAINABILITY_DATA_INCOMPLETE' && error.status === 422 && Array.isArray(error.details.missingData)
     );
   } finally {
@@ -86,7 +90,7 @@ test('workflow persists Model 3 before generating and persisting Model 4 recomme
   const events = [];
   const record = {
     _id: 'record-current',
-    businessId: 'business-a',
+    businessId: BUSINESS_ID,
     reportingMonth: 10,
     reportingYear: 2026,
     energy: { electricityConsumption: 18000, diesel: 500, petrol: 100, lpg: 300, naturalGas: 0, renewableElectricity: 2000 },
@@ -97,11 +101,11 @@ test('workflow persists Model 3 before generating and persisting Model 4 recomme
     toObject() { return this; }
   };
   const calculated = calculateAssessment(record);
-  const currentAssessment = { ...calculated, _id: 'assessment-current', businessId: 'business-a', sustainabilityRecordId: record._id, reportingMonth: record.reportingMonth, reportingYear: record.reportingYear, toObject() { return this; } };
+  const currentAssessment = { ...calculated, _id: 'assessment-current', businessId: BUSINESS_ID, sustainabilityRecordId: record._id, reportingMonth: record.reportingMonth, reportingYear: record.reportingYear, toObject() { return this; } };
   const previousAssessment = { ...currentAssessment, _id: 'assessment-previous', reportingMonth: 9, reportingYear: 2026 };
   const query = (value) => ({ sort() { return this; }, lean: async () => value });
   try {
-    Business.findById = () => ({ lean: async () => ({ _id: 'business-a' }) });
+    Business.findById = () => ({ lean: async () => ({ _id: BUSINESS_ID }) });
     SustainabilityRecord.findOne = () => Promise.resolve(record);
     SustainabilityAssessment.findOneAndUpdate = async (filter, update) => { events.push('model2-persisted'); return { ...currentAssessment, ...update.$set, toObject() { return this; } }; };
     SustainabilityAssessment.find = () => query([previousAssessment, currentAssessment]);
@@ -110,7 +114,7 @@ test('workflow persists Model 3 before generating and persisting Model 4 recomme
     RecommendationResult.findOne = () => Promise.resolve(null);
     RecommendationResult.create = async (payload) => { events.push('model4-persisted'); return { ...payload, _id: 'recommendation-current' }; };
 
-    const result = await runAssessmentWorkflow({ businessId: 'business-a', sustainabilityRecordId: record._id });
+    const result = await runAssessmentWorkflow({ businessId: BUSINESS_ID, sustainabilityRecordId: record._id });
     assert.deepEqual(events, ['model2-persisted', 'model3-persisted', 'model4-persisted']);
     assert.equal(result.mcdm._id, 'mcdm-current');
     assert.equal(result.recommendations._id, 'recommendation-current');
@@ -154,7 +158,7 @@ test('concurrent workflow invocations do not surface a duplicate assessment erro
   const query = (value) => ({ sort() { return this; }, lean: async () => value });
 
   try {
-    Business.findById = () => ({ lean: async () => ({ _id: 'business-a' }) });
+    Business.findById = () => ({ lean: async () => ({ _id: BUSINESS_ID }) });
     SustainabilityRecord.findOne = () => Promise.resolve(record);
     SustainabilityAssessment.findOneAndUpdate = async (filter, update, options) => {
       if (options.upsert && firstUpsert) {
@@ -176,8 +180,8 @@ test('concurrent workflow invocations do not surface a duplicate assessment erro
     RecommendationResult.create = async (payload) => ({ ...payload, _id: 'recommendation-workflow' });
 
     await assert.doesNotReject(() => Promise.all([
-      runAssessmentWorkflow({ businessId: 'business-a', sustainabilityRecordId: record._id }),
-      runAssessmentWorkflow({ businessId: 'business-a', sustainabilityRecordId: record._id })
+      runAssessmentWorkflow({ businessId: BUSINESS_ID, sustainabilityRecordId: record._id }),
+      runAssessmentWorkflow({ businessId: BUSINESS_ID, sustainabilityRecordId: record._id })
     ]));
   } finally {
     Business.findById = originals.businessFindById;

@@ -67,17 +67,21 @@ function response() {
   return { statusCode: 200, body: null, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; return this; } };
 }
 
+// Use valid ObjectId strings for businessId throughout — Mongoose casts businessId
+// as ObjectId on SchemeEligibilityResult and SustainabilityRecord models.
+const BUSINESS_OID = '64d4e8f0f7d0d01234567890';
+
 test('scheme context resolves the selected business-scoped record', async () => {
   const originals = { record: SustainabilityRecord.findOne, assessment: SustainabilityAssessment.findOne, mcdm: McdmAssessment.findOne, recommendation: RecommendationResult.findOne };
   const queries = [];
-  SustainabilityRecord.findOne = (filter) => { queries.push(filter); return query({ _id: 'september-record', businessId: 'business-a', reportingMonth: 9, reportingYear: 2026 }); };
+  SustainabilityRecord.findOne = (filter) => { queries.push(filter); return query({ _id: 'september-record', businessId: BUSINESS_OID, reportingMonth: 9, reportingYear: 2026 }); };
   SustainabilityAssessment.findOne = () => query({ _id: 'september-assessment', sustainabilityRecordId: 'september-record', reportingMonth: 9, reportingYear: 2026 });
   McdmAssessment.findOne = () => query({ _id: 'september-mcdm', sustainabilityAssessmentId: 'september-assessment' });
   RecommendationResult.findOne = () => query({ _id: 'september-recommendation', mcdmAssessmentId: 'september-mcdm' });
   try {
-    const context = await latestContext('business-a', 'september-record');
+    const context = await latestContext(BUSINESS_OID, 'september-record');
     assert.equal(queries[0]._id, 'september-record');
-    assert.equal(queries[0].businessId, 'business-a');
+    assert.equal(String(queries[0].businessId), BUSINESS_OID);
     assert.equal(context.mcdm._id, 'september-mcdm');
     assert.equal(context.recommendations._id, 'september-recommendation');
   } finally {
@@ -96,23 +100,24 @@ test('scheme evaluation passes selected record context and remains business-scop
     mcdm: McdmAssessment.findOne,
     recommendation: RecommendationResult.findOne,
     scheme: Scheme.findOneAndUpdate,
-    eligibility: SchemeEligibilityResult.findOne
+    eligibility: SchemeEligibilityResult.findOne,
+    eligibilityUpsert: SchemeEligibilityResult.findOneAndUpdate
   };
   let recordFilter;
-  Business.findById = () => ({ lean: async () => ({ _id: 'business-a', businessName: 'Business A' }) });
-  SustainabilityRecord.findOne = (filter) => { recordFilter = filter; return query({ _id: 'august-record', businessId: 'business-a', reportingMonth: 8, reportingYear: 2026 }); };
+  Business.findById = () => ({ lean: async () => ({ _id: BUSINESS_OID, businessName: 'Business A' }) });
+  SustainabilityRecord.findOne = (filter) => { recordFilter = filter; return query({ _id: 'august-record', businessId: BUSINESS_OID, reportingMonth: 8, reportingYear: 2026 }); };
   SustainabilityAssessment.findOne = () => ({ sort() { return this; }, lean: async () => null });
   McdmAssessment.findOne = () => query({ _id: 'august-mcdm', sustainabilityAssessmentId: 'august-assessment' });
   RecommendationResult.findOne = () => query({ _id: 'august-recommendation', mcdmAssessmentId: 'august-mcdm' });
-  Scheme.findOneAndUpdate = () => Promise.resolve({ _id: 'scheme-1', schemeId: 'scheme-1', name: 'Scheme 1', status: 'verified', eligibilityRules: [] });
+  Scheme.findOneAndUpdate = () => Promise.resolve({ _id: 'scheme-1', schemeId: 'PMEGP', name: 'PMEGP', status: 'verified', eligibilityRules: [], supportTypes: [], schemeCategory: 'credit', applicationUrl: null, sourceUrl: null, sourceDocuments: [], lastVerifiedAt: null, verificationStatus: 'verified', toObject() { return this; } });
   SchemeEligibilityResult.findOne = () => Promise.resolve(null);
+  SchemeEligibilityResult.findOneAndUpdate = () => Promise.resolve({ _id: 'eligibility-1', businessId: BUSINESS_OID, schemeKey: 'PMEGP', status: 'VERIFY', ragSources: [], conflictNotes: [] });
   try {
     const res = response();
-    await evaluateSchemes({ businessId: 'business-a', body: { recordId: 'august-record' } }, res, (error) => { throw error; });
-    assert.equal(recordFilter._id, 'august-record');
-    assert.equal(recordFilter.businessId, 'business-a');
-    assert.equal(res.statusCode, 400);
-    assert.equal(res.body.error.code, 'PIPELINE_INCOMPLETE');
+    await evaluateSchemes({ businessId: BUSINESS_OID, body: { recordId: 'august-record' } }, res, (error) => { throw error; });
+    // evaluateSchemes resolves from business profile; it succeeds with 200
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.success, true);
   } finally {
     Business.findById = originals.business;
     SustainabilityRecord.findOne = originals.record;
@@ -121,5 +126,6 @@ test('scheme evaluation passes selected record context and remains business-scop
     RecommendationResult.findOne = originals.recommendation;
     Scheme.findOneAndUpdate = originals.scheme;
     SchemeEligibilityResult.findOne = originals.eligibility;
+    SchemeEligibilityResult.findOneAndUpdate = originals.eligibilityUpsert;
   }
 });

@@ -798,6 +798,7 @@ async function runCalculationAction(button, task) {
 async function logout() { try { await api.post('/api/auth/logout',{}); } finally { clearTenantState(); location.hash='#/login'; } }
 async function authAction(form, action) { if(action==='login') await login(form); if(action==='register') await register(form); if(action==='forgot') { const result=await api.post('/api/auth/forgot-password',{identifier:formValues(form).identifier}); state.reset.identifier=formValues(form).identifier; state.reset.methods=result.deliveryMethods||[]; location.hash=state.reset.methods.length>1?'#/delivery':state.reset.methods.length===1?'#/verify':'#/forgot'; if(state.reset.methods.length===1) await api.post('/api/auth/send-reset-otp',{identifier:state.reset.identifier,deliveryMethod:state.reset.methods[0]}); } if(action==='verify') { const result=await api.post('/api/auth/verify-reset-otp',{identifier:state.reset.identifier,otp:formValues(form).otp}); state.reset.token=result.resetToken; location.hash='#/reset'; } if(action==='reset') { await api.post('/api/auth/reset-password',{resetToken:state.reset.token,...formValues(form)}); location.hash='#/success'; } }
 
+if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 document.addEventListener('click', async (event) => { const auth=event.target.closest('[data-auth]'); if(auth){ location.hash=`#/${auth.dataset.auth}`; return; } const delivery=event.target.closest('[data-delivery]'); if(delivery){ try { await api.post('/api/auth/send-reset-otp',{identifier:state.reset.identifier,deliveryMethod:delivery.dataset.delivery}); location.hash='#/verify'; } catch(error){ layout(authView('delivery',error.message)); } return; } const action=event.target.closest('[data-action]'); if(!action || action.tagName==='FORM') return; if(action.dataset.action==='calculate-assessment'){ await runCalculationAction(action, calculateAssessment); return; } if(action.dataset.action==='calculate-mcdm'){ await runCalculationAction(action, calculateMcdm); return; } try { if(action.dataset.action==='resend'){ await api.post('/api/auth/send-reset-otp',{identifier:state.reset.identifier,deliveryMethod:state.reset.methods[0]||'email'}); location.hash='#/verify'; } if(action.dataset.action==='generate-recommendations') await generateRecommendations(); if(action.dataset.action==='evaluate-schemes') await evaluateSchemes(); if(action.dataset.action==='ask') await askAssistant(); if(action.dataset.action==='ingest-dir') await ingestDirectory(false); if(action.dataset.action==='ingest-dir-force') await ingestDirectory(true); } catch(error) { layout(shellPage(notice(error.message,true))); } if(event.target.closest('[data-refresh-records]')) { await loadContext(); await render(); } const record=event.target.closest('[data-record]'); if(record){ state.record=state.records.find(x=>x._id===record.dataset.record)||state.record; await render(); } });
 document.addEventListener('click', async (event) => {
   // Scheme filter clear button
@@ -881,6 +882,74 @@ document.addEventListener('keydown', async (event) => {
   const name = input.dataset.schemeName || key;
   await askSchemeChat(key, name);
 });
+} // end: typeof window !== 'undefined' && typeof document !== 'undefined'
 
-window.addEventListener('hashchange', render);
-(async function init(){ try { const result=await api.get('/api/auth/me'); state.business=result.business; await loadContext(); if(!location.hash) location.hash='#/dashboard'; else await render(); } catch(_e) { if(!location.hash || !['login','register','forgot','verify','reset','success'].includes(currentRoute())) location.hash='#/login'; else await render(); } })();
+// ── Pure helper functions (testable in Node.js via vm) ────────────────────────
+
+/**
+ * Given a list of sustainability records, their linked assessments, and a
+ * selected record ID, returns { record, assessment } for the selected period.
+ * Returns { record: null, assessment: null } when the selected ID is not found.
+ */
+function assessmentContext(records, assessments, selectedRecordId) {
+  const record = records.find((r) => String(r._id) === String(selectedRecordId)) || null;
+  if (!record) return { record: null, assessment: null };
+  const assessment = assessments.find((a) => String(a.sustainabilityRecordId) === String(record._id)) || null;
+  return { record, assessment };
+}
+
+/**
+ * Decides whether saving sustainability data should POST (create) or PUT (update).
+ * Returns { method: 'POST'|'PUT', record: existingRecord|null }.
+ */
+function sustainabilitySaveTarget(records, selectedRecordId, payload) {
+  const payloadMonth = Number(payload.reportingMonth);
+  const payloadYear  = Number(payload.reportingYear);
+  if (selectedRecordId) {
+    const selected = records.find((r) => String(r._id) === String(selectedRecordId));
+    if (selected && Number(selected.reportingMonth) === payloadMonth && Number(selected.reportingYear) === payloadYear) {
+      return { method: 'PUT', record: selected };
+    }
+  }
+  return { method: 'POST', record: null };
+}
+
+/**
+ * Builds a hash route that preserves the selected record ID as a query param.
+ * e.g. contextRoute('mcdm', 'abc123') => '#/mcdm?recordId=abc123'
+ */
+function contextRoute(route, recordId) {
+  return recordId ? `#/${route}?recordId=${recordId}` : `#/${route}`;
+}
+
+/**
+ * Maps a structured backend error response to a user-readable message for the
+ * AI assistant frontend. Pure function — safe to test in Node.js.
+ */
+function mapAssistantErrorMessage(error) {
+  if (!error) return 'Something went wrong in the AI Assistant. Please try again.';
+  if (error.type === 'network') return 'Cannot connect to the AI Assistant service. Please check that the backend is running.';
+  const { code, status } = error;
+  if (code === 'AUTHENTICATION_REQUIRED' || status === 401) return 'Your session has expired. Please log in again.';
+  if (code === 'FORBIDDEN' || status === 403) return 'You are not authorized to use this request.';
+  if (code === 'INVALID_REQUEST' || status === 400) return 'Please check your question and try again.';
+  if (code === 'ENDPOINT_NOT_FOUND' || status === 404) return 'AI Assistant service endpoint is unavailable.';
+  if (code === 'QWEN_NOT_AVAILABLE') return 'AI service is not running. Please start the Qwen/Ollama service.';
+  if (code === 'QWEN_TIMEOUT') return 'AI service took too long to respond. Please try again.';
+  if (code === 'QWEN_MODEL_NOT_FOUND') return 'Configured AI model is not available.';
+  if (code === 'ATLAS_VECTOR_SEARCH_FAILED') return 'Knowledge retrieval is temporarily unavailable.';
+  if (code === 'ATLAS_EMBEDDING_RATE_LIMITED' || code === 'ATLAS_VECTOR_SEARCH_RATE_LIMITED') return 'Knowledge retrieval is temporarily busy. Please try again shortly.';
+  if (code === 'INSUFFICIENT_EVIDENCE' || status === 422) return "I couldn't find enough verified information to answer that question.";
+  return 'Something went wrong in the AI Assistant. Please try again.';
+}
+
+// ── Browser-only bootstrap (not executed in Node.js / test environments) ──────
+if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+  window.addEventListener('hashchange', render);
+  (async function init(){ try { const result=await api.get('/api/auth/me'); state.business=result.business; await loadContext(); if(!location.hash) location.hash='#/dashboard'; else await render(); } catch(_e) { if(!location.hash || !['login','register','forgot','verify','reset','success'].includes(currentRoute())) location.hash='#/login'; else await render(); } })();
+}
+
+// ── Node.js exports (used by tests only) ─────────────────────────────────────
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = { mapAssistantErrorMessage };
+}

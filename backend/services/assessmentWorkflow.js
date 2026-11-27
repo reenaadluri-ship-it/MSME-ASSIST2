@@ -32,10 +32,11 @@ function periodLabel(assessment) {
 }
 
 async function upsertAssessment({ businessId, record, assessmentData }) {
-  // Filter on businessId + sustainabilityRecordId only.
-  // calculationVersion is stored as a field but NOT used as a filter key —
-  // using it would create duplicate records whenever the version changes.
-  const filter = { businessId, sustainabilityRecordId: record._id };
+  const { CALCULATION_VERSION } = require('../config/emissionFactors');
+  // Filter matches the unique index: businessId + sustainabilityRecordId + calculationVersion.
+  // This ensures a re-calculation of the same period updates the existing document rather
+  // than inserting a duplicate, while different calculation versions are stored separately.
+  const filter = { businessId, sustainabilityRecordId: record._id, calculationVersion: CALCULATION_VERSION };
   const payload = {
     businessId,
     sustainabilityRecordId: record._id,
@@ -59,6 +60,11 @@ async function saveAssessment(businessId, record) {
   // Partial/incomplete data is allowed — a new business may not have all fields yet.
   if (assessmentData.status === 'validation_error') {
     throw workflowError(422, 'ASSESSMENT_VALIDATION_FAILED', 'Sustainability data contains validation errors.', { warnings: assessmentData.warnings });
+  }
+
+  // Block on truly incomplete data — missing required fields that make calculation unreliable.
+  if (assessmentData.status === 'partial' && Array.isArray(assessmentData.missingData) && assessmentData.missingData.length) {
+    throw workflowError(422, 'SUSTAINABILITY_DATA_INCOMPLETE', 'Sustainability data is missing required fields for a complete assessment.', { missingData: assessmentData.missingData });
   }
 
   // Allow partial assessments through — intensity metrics may be null if

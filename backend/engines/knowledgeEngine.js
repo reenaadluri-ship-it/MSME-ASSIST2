@@ -90,12 +90,38 @@ async function retrieveKnowledgeFromAtlas({ model, query, domain = classifyKnowl
 
 function buildGroundedAnswer({ question, business, assessment, mcdm, recommendations, schemes, sources }) {
   if (!sources.length) return { answer: "I couldn't find sufficient information in the current knowledge base to answer this reliably.", llmStatus: 'unavailable' };
-  const period = assessment?.reportingYear && assessment?.reportingMonth ? `${assessment.reportingYear}-${String(assessment.reportingMonth).padStart(2, '0')}` : 'the latest available period';
-  const priority = Array.isArray(mcdm?.priorityAreas) && mcdm.priorityAreas.length ? mcdm.priorityAreas.join(', ') : 'the stored MCDM criterion weights';
-  const actions = Array.isArray(recommendations) && recommendations.length ? recommendations.slice(0, 3).map((item) => item.title).join('; ') : 'no stored rule-based actions for this period';
-  const schemeSummary = Array.isArray(schemes) && schemes.length ? schemes.map((item) => `${item.schemeName}: ${item.status}`).join('; ') : 'no scheme evaluation is stored for this period';
+
+  // Summarise retrieved source passages so the fallback answer is actually useful
+  const sourceLines = sources.slice(0, 3).map((source, index) => {
+    const title = source.documentTitle || source.documentId || 'Source';
+    const page  = source.page ? `, p.${source.page}` : '';
+    const text  = String(source.text || '').trim().slice(0, 300);
+    return `[${index + 1}] ${title}${page}: ${text}`;
+  }).join('\n\n');
+
+  // Build a brief business/period header only when that context is available
+  const businessName = business?.businessName || business?.name || null;
+  const period = assessment?.reportingYear && assessment?.reportingMonth
+    ? `${assessment.reportingYear}-${String(assessment.reportingMonth).padStart(2, '0')}`
+    : null;
+  const contextNote = businessName && period
+    ? `Context: ${businessName}, period ${period}.\n\n`
+    : businessName
+      ? `Context: ${businessName}.\n\n`
+      : '';
+
+  // Append recommendation/scheme summaries only when they are relevant to the question
+  const extras = [];
+  if (Array.isArray(recommendations) && recommendations.length) {
+    extras.push(`Stored recommendations: ${recommendations.slice(0, 3).map((r) => r.title).join('; ')}.`);
+  }
+  if (Array.isArray(schemes) && schemes.length) {
+    extras.push(`Scheme evaluation on file: ${schemes.map((s) => `${s.schemeName || s.schemeKey}: ${s.status}`).join('; ')}.`);
+  }
+  const extrasNote = extras.length ? `\n\n${extras.join(' ')}` : '';
+
   return {
-    answer: `This grounded assistant response uses your ${business?.businessName || 'business'} context for ${period}. The current decision-support priorities are ${priority}. The recommendation engine has identified: ${actions}. Government scheme results currently show: ${schemeSummary}. The retrieved guidance supports reviewing the cited actions and checking each official source for current requirements. The configured LLM explanation provider is not available, so this is a deterministic source-grounded summary rather than an LLM-generated answer.`,
+    answer: `${contextNote}The following verified information was retrieved from the connected knowledge sources:\n\n${sourceLines}${extrasNote}\n\n(Note: the AI explanation service is currently unavailable. This is a direct extract from verified documents. For complete details, follow the official source links shown below.)`,
     llmStatus: 'unavailable'
   };
 }
