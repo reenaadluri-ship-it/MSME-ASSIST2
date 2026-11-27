@@ -1,0 +1,82 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const mongoose = require('mongoose');
+const ScrapListing = require('../models/ScrapListing');
+const ExchangeRequest = require('../models/ExchangeRequest');
+const ScrapExchange = require('../models/ScrapExchange');
+const {
+  createListing,
+  browseListings,
+  myListings,
+  getListing,
+  updateListing,
+  closeListing,
+  createRequest,
+  receivedRequests,
+  sentRequests,
+  acceptRequest,
+  rejectRequest,
+  cancelRequest,
+  completeExchange,
+  cancelExchange,
+  history,
+  listingPayload,
+  listFilters
+} = require('../backend/controllers/scrapExchangeController');
+
+const ids = { owner: '507f1f77bcf86cd799439011', buyer: '507f1f77bcf86cd799439012', listing: '507f1f77bcf86cd799439013', request: '507f1f77bcf86cd799439014', exchange: '507f1f77bcf86cd799439015' };
+const body = { scrapType: 'Cotton textile waste', category: 'Textile', description: 'Clean reusable cotton offcuts', quantity: 1000, unit: 'kg', condition: 'Clean', location: 'Hyderabad', expectedPrice: 40, priceUnit: 'INR/kg', availabilityDate: '2026-10-01' };
+function query(value) { return { lean: async () => value, sort() { return this; } }; }
+function response() { return { statusCode: 200, body: null, status(code) { this.statusCode = code; return this; }, json(value) { this.body = value; return this; } }; }
+function restore(originals) { for (const [model, methods] of Object.entries(originals)) for (const [method, original] of Object.entries(methods)) model === 'ScrapListing' ? ScrapListing[method] = original : model === 'ExchangeRequest' ? ExchangeRequest[method] = original : ScrapExchange[method] = original; }
+function originals(methods) { return { ScrapListing: Object.fromEntries(methods.ScrapListing.map((method) => [method, ScrapListing[method]])), ExchangeRequest: Object.fromEntries(methods.ExchangeRequest.map((method) => [method, ExchangeRequest[method]])), ScrapExchange: Object.fromEntries(methods.ScrapExchange.map((method) => [method, ScrapExchange[method]])) }; }
+
+ test('listing schema has ownership, valid units, statuses, and indexes', () => {
+  assert.ok(ScrapListing.schema.path('businessId'));
+  assert.deepEqual(ScrapListing.schema.path('unit').enumValues, ['kg', 'tonne', 'litre', 'unit']);
+  assert.deepEqual(ScrapListing.schema.path('status').enumValues, ['AVAILABLE', 'RESERVED', 'EXCHANGED', 'CLOSED', 'CANCELLED']);
+  assert.ok(ScrapListing.schema.indexes().some(([, options]) => options && options.unique === undefined));
+});
+
+test('exchange schemas preserve parties and lifecycle states', () => {
+  assert.ok(ExchangeRequest.schema.path('ownerBusinessId'));
+  assert.deepEqual(ExchangeRequest.schema.path('status').enumValues, ['PENDING', 'ACCEPTED', 'REJECTED', 'CANCELLED']);
+  assert.deepEqual(ScrapExchange.schema.path('status').enumValues, ['ACTIVE', 'COMPLETED', 'CANCELLED']);
+  assert.ok(ScrapExchange.schema.indexes().some(([fields, options]) => fields.exchangeRequestId === 1 && options.unique));
+});
+
+test('listing payload validates and sanitizes text', () => { const result = listingPayload({ ...body, scrapType: '  Cotton  ' }); assert.equal(result.scrapType, 'Cotton'); assert.equal(result.quantity, 1000); assert.ok(result.availabilityDate instanceof Date); });
+test('listing payload rejects missing required fields', () => { assert.throws(() => listingPayload({ ...body, category: '' }), /category is required/); });
+test('listing payload rejects non-positive quantity', () => { assert.throws(() => listingPayload({ ...body, quantity: 0 }), /quantity must be greater/); });
+test('listing payload rejects negative price and invalid unit', () => { assert.throws(() => listingPayload({ ...body, expectedPrice: -1 }), /expectedPrice cannot be negative/); assert.throws(() => listingPayload({ ...body, unit: 'barrel' }), /valid quantity unit/); });
+test('listing filters support search and quantity bounds', () => { const filter = listFilters({ scrapType: 'cotton', category: 'textile', location: 'Hyderabad', condition: 'clean', minQuantity: '10', maxQuantity: '500' }, ids.buyer); assert.equal(filter.status, 'AVAILABLE'); assert.equal(filter.businessId.$ne, ids.buyer); assert.equal(filter.quantity.$gte, 10); assert.equal(filter.quantity.$lte, 500); assert.equal(filter.scrapType.$regex, 'cotton'); });
+test('listing filters reject invalid status', () => { assert.throws(() => listFilters({ status: 'BAD' }, ids.buyer), /valid listing status/); });
+
+test('create listing derives business ownership from authentication', async () => { const original = ScrapListing.create; let data; ScrapListing.create = async (value) => { data = value; return value; }; try { const res = response(); await createListing({ businessId: ids.owner, body }, res, (error) => { throw error; }); assert.equal(res.statusCode, 201); assert.equal(data.businessId, ids.owner); assert.equal(res.body.listing.scrapType, body.scrapType); } finally { ScrapListing.create = original; } });
+test('browse listings excludes the authenticated business by default', async () => { const original = ScrapListing.find; let filter; ScrapListing.find = (value) => { filter = value; return query([]); }; try { await browseListings({ businessId: ids.owner, query: {} }, response(), (error) => { throw error; }); assert.equal(filter.businessId.$ne, ids.owner); assert.equal(filter.status, 'AVAILABLE'); } finally { ScrapListing.find = original; } });
+test('browse listings can include own listings explicitly', async () => { const original = ScrapListing.find; let filter; ScrapListing.find = (value) => { filter = value; return query([]); }; try { await browseListings({ businessId: ids.owner, query: { includeOwn: 'true' } }, response(), (error) => { throw error; }); assert.equal(filter.businessId, undefined); } finally { ScrapListing.find = original; } });
+test('my listings are business-scoped', async () => { const original = ScrapListing.find; let filter; ScrapListing.find = (value) => { filter = value; return query([]); }; try { await myListings({ businessId: ids.owner }, response(), (error) => { throw error; }); assert.deepEqual(filter, { businessId: ids.owner }); } finally { ScrapListing.find = original; } });
+test('listing details allow owner or available public listing only', async () => { const original = ScrapListing.findOne; let filter; ScrapListing.findOne = (value) => { filter = value; return query({ _id: ids.listing }); }; try { await getListing({ businessId: ids.buyer, params: { id: ids.listing } }, response(), (error) => { throw error; }); assert.deepEqual(filter, { _id: ids.listing, $or: [{ businessId: ids.buyer }, { status: 'AVAILABLE' }] }); } finally { ScrapListing.findOne = original; } });
+test('update listing cannot cross business ownership', async () => { const original = ScrapListing.findOneAndUpdate; let filter; ScrapListing.findOneAndUpdate = async (value) => { filter = value; return null; }; try { const res = response(); await updateListing({ businessId: ids.buyer, params: { id: ids.listing }, body }, res, (error) => { throw error; }); assert.equal(res.statusCode, 404); assert.equal(filter.businessId, ids.buyer); } finally { ScrapListing.findOneAndUpdate = original; } });
+test('close listing cannot cross business ownership', async () => { const original = ScrapListing.findOneAndUpdate; let filter; ScrapListing.findOneAndUpdate = async (value) => { filter = value; return null; }; try { const res = response(); await closeListing({ businessId: ids.buyer, params: { id: ids.listing } }, res, (error) => { throw error; }); assert.equal(res.statusCode, 404); assert.equal(filter.businessId, ids.buyer); } finally { ScrapListing.findOneAndUpdate = original; } });
+
+test('owner cannot request own listing', async () => { const original = ScrapListing.findOne; ScrapListing.findOne = () => query({ _id: ids.listing, businessId: ids.owner, quantity: 100 }); try { const res = response(); await createRequest({ businessId: ids.owner, params: { id: ids.listing }, body: { requestedQuantity: 1 } }, res, (error) => { assert.equal(error.code, 'OWNER_REQUEST_FORBIDDEN'); }); assert.equal(res.statusCode, 200); } finally { ScrapListing.findOne = original; } });
+test('request rejects unavailable listing', async () => { const original = ScrapListing.findOne; ScrapListing.findOne = () => query(null); try { const res = response(); await createRequest({ businessId: ids.buyer, params: { id: ids.listing }, body: { requestedQuantity: 1 } }, res, (error) => { throw error; }); assert.equal(res.statusCode, 404); } finally { ScrapListing.findOne = original; } });
+test('request rejects quantity above availability', async () => { const original = ScrapListing.findOne; ScrapListing.findOne = () => query({ _id: ids.listing, businessId: ids.owner, quantity: 10 }); try { const res = response(); await createRequest({ businessId: ids.buyer, params: { id: ids.listing }, body: { requestedQuantity: 11 } }, res, (error) => { assert.equal(error.code, 'QUANTITY_EXCEEDS_AVAILABLE'); }); } finally { ScrapListing.findOne = original; } });
+test('request creation derives owner from listing and stores requester auth ID', async () => { const originals = { ScrapListing: { findOne: ScrapListing.findOne }, ExchangeRequest: { create: ExchangeRequest.create } }; let data; ScrapListing.findOne = () => query({ _id: ids.listing, businessId: ids.owner, quantity: 10 }); ExchangeRequest.create = async (value) => { data = value; return value; }; try { const res = response(); await createRequest({ businessId: ids.buyer, params: { id: ids.listing }, body: { requestedQuantity: 3, message: 'Please share pickup window.' } }, res, (error) => { throw error; }); assert.equal(data.requesterBusinessId, ids.buyer); assert.equal(data.ownerBusinessId, ids.owner); assert.equal(data.requestedQuantity, 3); } finally { restore(originals); } });
+test('received requests are owner-scoped', async () => { const original = ExchangeRequest.find; let filter; ExchangeRequest.find = (value) => { filter = value; return query([]); }; try { await receivedRequests({ businessId: ids.owner }, response(), (error) => { throw error; }); assert.deepEqual(filter, { ownerBusinessId: ids.owner }); } finally { ExchangeRequest.find = original; } });
+test('sent requests are requester-scoped', async () => { const original = ExchangeRequest.find; let filter; ExchangeRequest.find = (value) => { filter = value; return query([]); }; try { await sentRequests({ businessId: ids.buyer }, response(), (error) => { throw error; }); assert.deepEqual(filter, { requesterBusinessId: ids.buyer }); } finally { ExchangeRequest.find = original; } });
+
+async function acceptFixture(remainingQuantity) { const originals = { ExchangeRequest: { findOneAndUpdate: ExchangeRequest.findOneAndUpdate, updateOne: ExchangeRequest.updateOne }, ScrapListing: { findOneAndUpdate: ScrapListing.findOneAndUpdate, updateOne: ScrapListing.updateOne }, ScrapExchange: { create: ScrapExchange.create } }; const calls = { request: null, listing: null, listingStatus: null, exchange: null }; ExchangeRequest.findOneAndUpdate = async (filter) => { calls.request = filter; return { _id: ids.request, listingId: ids.listing, ownerBusinessId: ids.owner, requesterBusinessId: ids.buyer, requestedQuantity: 300, status: 'ACCEPTED' }; }; ScrapListing.findOneAndUpdate = async (filter) => { calls.listing = filter; return { _id: ids.listing, businessId: ids.owner, scrapType: 'Cotton', unit: 'kg', quantity: remainingQuantity }; }; ScrapListing.updateOne = async (filter, update) => { calls.listingStatus = update.$set?.status; }; ScrapExchange.create = async (value) => { calls.exchange = value; return { _id: ids.exchange, ...value }; }; try { const res = response(); await acceptRequest({ businessId: ids.owner, params: { id: ids.request } }, res, (error) => { throw error; }); return { res, calls }; } finally { restore(originals); } }
+test('accept request atomically guards owner and pending state', async () => { const { calls } = await acceptFixture(700); assert.equal(calls.request.ownerBusinessId, ids.owner); assert.equal(calls.request.status, 'PENDING'); assert.equal(calls.listing.quantity.$gte, 300); assert.equal(calls.exchange.quantity, 300); });
+test('partial acceptance keeps listing available', async () => { const { res, calls } = await acceptFixture(700); assert.equal(res.statusCode, 201); assert.equal(calls.listingStatus, null); });
+test('full acceptance marks listing exchanged', async () => { const { calls } = await acceptFixture(0); assert.equal(calls.listingStatus, 'EXCHANGED'); });
+test('reject only changes owner pending requests', async () => { const original = ExchangeRequest.findOneAndUpdate; let filter; ExchangeRequest.findOneAndUpdate = async (value) => { filter = value; return { status: 'REJECTED' }; }; try { const res = response(); await rejectRequest({ businessId: ids.owner, params: { id: ids.request } }, res, (error) => { throw error; }); assert.equal(filter.ownerBusinessId, ids.owner); assert.equal(filter.status, 'PENDING'); assert.equal(res.body.request.status, 'REJECTED'); } finally { ExchangeRequest.findOneAndUpdate = original; } });
+test('cancel only changes requester pending requests', async () => { const original = ExchangeRequest.findOneAndUpdate; let filter; ExchangeRequest.findOneAndUpdate = async (value) => { filter = value; return { status: 'CANCELLED' }; }; try { const res = response(); await cancelRequest({ businessId: ids.buyer, params: { id: ids.request } }, res, (error) => { throw error; }); assert.equal(filter.requesterBusinessId, ids.buyer); assert.equal(filter.status, 'PENDING'); } finally { ExchangeRequest.findOneAndUpdate = original; } });
+test('complete exchange is authorized for either party and only active state', async () => { const original = ScrapExchange.findOneAndUpdate; let filter; ScrapExchange.findOneAndUpdate = async (value) => { filter = value; return { status: 'COMPLETED' }; }; try { const res = response(); await completeExchange({ businessId: ids.buyer, params: { id: ids.exchange } }, res, (error) => { throw error; }); assert.deepEqual(filter.$or, [{ sellerBusinessId: ids.buyer }, { buyerBusinessId: ids.buyer }]); assert.equal(filter.status, 'ACTIVE'); } finally { ScrapExchange.findOneAndUpdate = original; } });
+test('cancel exchange is authorized for either party and only active state', async () => { const original = ScrapExchange.findOneAndUpdate; let filter; ScrapExchange.findOneAndUpdate = async (value) => { filter = value; return { status: 'CANCELLED' }; }; try { const res = response(); await cancelExchange({ businessId: ids.owner, params: { id: ids.exchange } }, res, (error) => { throw error; }); assert.equal(filter.status, 'ACTIVE'); } finally { ScrapExchange.findOneAndUpdate = original; } });
+test('duplicate completion is rejected by active-state filter', async () => { const original = ScrapExchange.findOneAndUpdate; ScrapExchange.findOneAndUpdate = async () => null; try { const res = response(); await completeExchange({ businessId: ids.buyer, params: { id: ids.exchange } }, res, (error) => { throw error; }); assert.equal(res.statusCode, 404); } finally { ScrapExchange.findOneAndUpdate = original; } });
+test('history is limited to exchanges involving the authenticated business', async () => { const original = ScrapExchange.find; let filter; ScrapExchange.find = (value) => { filter = value; return query([]); }; try { await history({ businessId: ids.buyer }, response(), (error) => { throw error; }); assert.deepEqual(filter.$or, [{ sellerBusinessId: ids.buyer }, { buyerBusinessId: ids.buyer }]); } finally { ScrapExchange.find = original; } });
+test('exchange quantities cannot be negative by schema validation', () => { const result = new ScrapExchange({ listingId: ids.listing, exchangeRequestId: ids.request, sellerBusinessId: ids.owner, buyerBusinessId: ids.buyer, scrapType: 'Cotton', quantity: -1, unit: 'kg' }); assert.equal(result.validateSync().errors.quantity.kind, 'min'); });
+test('request quantities cannot be negative by schema validation', () => { const result = new ExchangeRequest({ listingId: ids.listing, requesterBusinessId: ids.buyer, ownerBusinessId: ids.owner, requestedQuantity: -1 }); assert.equal(result.validateSync().errors.requestedQuantity.kind, 'min'); });
+test('authentication is mounted on the Scrap Exchange router', () => { const source = require('fs').readFileSync(require.resolve('../backend/routes/scrapExchange'), 'utf8'); assert.match(source, /router\.use\(requireAuth\)/); });

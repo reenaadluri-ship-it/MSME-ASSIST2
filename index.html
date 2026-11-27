@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="MSMEAssist sustainability decision workspace">
+    <title>MSMEAssist | Sustainability workspace</title>
+    <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+    <div id="app"><main class="auth-layout"><section class="auth-card"><div class="loading">Loading MSMEAssist...</div></section></main></div>
+    <script>
+      window.onerror = function(msg, src, line, col, err) {
+        document.getElementById('app').innerHTML =
+          '<main class="auth-layout"><section class="auth-card" style="max-width:600px">' +
+          '<h2 style="color:#c0392b">JavaScript Error</h2>' +
+          '<p><strong>Message:</strong> ' + msg + '</p>' +
+          '<p><strong>Line:</strong> ' + line + ' Col: ' + col + '</p>' +
+          '<p><strong>Source:</strong> ' + src + '</p>' +
+          '<pre style="background:#f8f8f8;padding:12px;border-radius:6px;overflow:auto;font-size:12px">' + (err && err.stack ? err.stack : '') + '</pre>' +
+          '</section></main>';
+        return false;
+      };
+    </script>
+    <script src="/app.js" defer></script>
+</body>
+</html>
